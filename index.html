@@ -292,6 +292,9 @@ textarea.memo{
       </div>
     </div>
 
+    <div class="list-tools">
+      <input id="itemq" type="search" placeholder="品目をさがす（例：義歯）── 入力すると該当する行だけ表示します">
+    </div>
     <div class="sections" id="sections"></div>
 
     <div class="card">
@@ -345,6 +348,11 @@ textarea.memo{
       <div>
         <label style="font-size:12px;color:var(--muted)">数える品目を選ぶ</label>
         <select id="cntItem"></select>
+      </div>
+      <div class="row" style="gap:6px; flex-wrap:nowrap">
+        <input id="cntNewItem" placeholder="品物名で探す（なければ追加）"
+          style="flex:1; min-width:0; padding:7px 9px; border:1px solid var(--line); border-radius:6px; font-size:13px">
+        <button class="btn sm" id="cntAddItem" style="white-space:nowrap">探す／追加</button>
       </div>
       <div class="cnt-count" id="cntCount"><b>0</b>品目を選んで、写真の品物を1つずつタップ</div>
       <div class="row" style="gap:6px">
@@ -410,10 +418,36 @@ const NOTE = "下記表の衣類数は、1泊利用時に持参して頂きた�
 
 /* ================= 保存領域 ================= */
 const LS_KEY = "ss-mochimono/records";
-const load = () => { try { return JSON.parse(localStorage.getItem(LS_KEY)) || []; } catch { return []; } };
-const save = rs => localStorage.setItem(LS_KEY, JSON.stringify(rs));
+
+/* 記録の形を揃える（旧版の記録・バックアップの取り込みにも適用する）。
+   写真の正本は IndexedDB。旧版は記録の中に写真(base64)を埋め込んだまま
+   localStorage にも保存していたため、写真が10枚程度たまると上限(約5MB)を超え、
+   以後の保存がすべて静かに失敗していた（現場報告「2人目から反映されない」の原因）。 */
+const normRecord = r => {
+  r.photosIn = []; r.photosOut = [];      // 写真は記録と一緒には保存しない
+  r.dose ??= []; r.sslot ??= "朝"; r.eslot ??= "夕";
+  return r;
+};
+const load = () => {
+  try { return (JSON.parse(localStorage.getItem(LS_KEY)) || []).map(normRecord); }
+  catch { return []; }
+};
+let saveWarned = false;
+const save = rs => {
+  try {
+    /* 写真(base64)は localStorage に入れない。容量超過と保存失敗の元になる */
+    localStorage.setItem(LS_KEY, JSON.stringify(rs, (k, v) =>
+      (k === "photosIn" || k === "photosOut") ? [] : v));
+  } catch (e) {
+    if (!saveWarned) {
+      saveWarned = true;
+      alert("記録を保存できませんでした。ブラウザの保存領域が不足している可能性があります。\n「バックアップ」で記録を書き出したうえで、古い記録を削除してください。");
+    }
+  }
+};
 
 let records = load();
+save(records);   // 旧版が埋め込んだ写真を取り除いた形で保存し直し、空き容量を回復する
 let cur = null;
 
 /* 写真は容量が大きいため IndexedDB に分離して保存する */
@@ -581,6 +615,7 @@ async function openRecord(id) {
 }
 
 function fillForm() {
+  $("#itemq").value = "";   // 別の記録を開いたら絞り込みは解除する
   $("#f_name").value = cur.name;
   $("#f_office").value = cur.office;
   $("#f_start").value = cur.start;
@@ -612,8 +647,11 @@ function renderStayInfo() {
 function renderSections() {
   const wrap = $("#sections");
   wrap.textContent = "";
+  const f = $("#itemq").value.trim();   // 品目の絞り込み
 
   for (const cat of CATS) {
+    const rows = cur.items.filter(i => i.cat === cat && (!f || i.name.includes(f)));
+    if (f && !rows.length) continue;    // 絞り込み中は該当のない分類を出さない
     const tbody = el("tbody");
     const card = el("div", {className: "card"},
       el("h2", {textContent: cat}),
@@ -627,22 +665,27 @@ function renderSections() {
           el("th", {className: "col-act"}))),
         tbody));
 
-    cur.items.filter(i => i.cat === cat).forEach(item => tbody.append(itemRow(item)));
+    rows.forEach(item => tbody.append(itemRow(item)));
 
-    const body = el("div", {className: "body", style: "padding:0 10px 10px"});
-    const chips = el("div", {className: "chips"});
-    (SUGGESTIONS[cat] ?? []).forEach(nm => {
-      if (cur.items.some(i => i.cat === cat && i.name === nm)) return;
-      chips.append(el("button", {className: "chip", textContent: "＋ " + nm,
-        onclick: () => addItem(cat, nm)}));
-    });
-    const inp = el("input", {placeholder: "その他の品目を入力", onkeydown: e => {
-      if (e.key === "Enter" && inp.value.trim()) { addItem(cat, inp.value.trim()); }
-    }});
-    body.append(chips, el("div", {className: "add-line"}, inp,
-      el("button", {className: "btn sm", textContent: "追加",
-        onclick: () => inp.value.trim() && addItem(cat, inp.value.trim())})));
-    card.append(body);
+    if (!f) {   // 絞り込み中は追加UIを出さない
+      const body = el("div", {className: "body", style: "padding:0 10px 10px"});
+      const chips = el("div", {className: "chips"});
+      (SUGGESTIONS[cat] ?? []).forEach(nm => {
+        if (cur.items.some(i => i.cat === cat && i.name === nm)) return;
+        chips.append(el("button", {className: "chip", textContent: "＋ " + nm,
+          onclick: () => addItem(cat, nm)}));
+      });
+      /* 「、」区切りでまとめて追加できる（持参品が多い方の登録の手間を減らす） */
+      const addMany = text => text.split(/[、,]/).map(s => s.trim()).filter(Boolean)
+        .forEach(nm => { if (!cur.items.some(i => i.cat === cat && i.name === nm)) addItem(cat, nm); });
+      const inp = el("input", {placeholder: "品目を入力（「、」区切りでまとめて追加）", onkeydown: e => {
+        if (e.key === "Enter" && inp.value.trim()) { addMany(inp.value); }
+      }});
+      body.append(chips, el("div", {className: "add-line"}, inp,
+        el("button", {className: "btn sm", textContent: "追加",
+          onclick: () => inp.value.trim() && addMany(inp.value)})));
+      card.append(body);
+    }
     wrap.append(card);
   }
   renderSummary();
@@ -669,7 +712,18 @@ function itemRow(item) {
     el("td", {}, remark,
       item.rem ? el("datalist", {id: dl}, item.rem.map(v => el("option", {value: v}))) : null),
     el("td", {}, el("button", {className: "x", textContent: "×", title: "この行を削除",
-      onclick: () => { cur.items = cur.items.filter(i => i.key !== item.key); persist(); renderSections(); }})));
+      onclick: () => {
+        cur.items = cur.items.filter(i => i.key !== item.key);
+        /* 写真に付けたこの品目のマークも一緒に消す（孤立マーカーの防止） */
+        for (const ph of ["in", "out"]) {
+          const before = cur[phaseKey(ph)].reduce((a, p) => a + p.marks.length, 0);
+          cur[phaseKey(ph)].forEach(p => p.marks = p.marks.filter(m => m.k !== item.key));
+          if (cur[phaseKey(ph)].reduce((a, p) => a + p.marks.length, 0) !== before) savePhotos(ph);
+        }
+        persist();
+        renderSections();
+        renderPhotos();
+      }})));
 
   markRow(tr, item);
   return tr;
@@ -782,8 +836,13 @@ function openCounter(phase, idx = 0) {
   cnt.phase = phase;
   cnt.idx = Math.min(Math.max(idx, 0), photos.length - 1);
   if (!cur.items.some(i => i.key === cnt.itemKey)) cnt.itemKey = cur.items[0]?.key ?? null;
+  buildCntSelect();
+  $("#counter").hidden = false;
+  renderCounter();
+}
 
-  /* 品目セレクト（分類ごと）。品目は計数画面を開いている間は変わらない */
+/* 品目セレクト（分類ごと） */
+function buildCntSelect() {
   const sel = $("#cntItem");
   sel.textContent = "";
   for (const cat of CATS) {
@@ -794,9 +853,23 @@ function openCounter(phase, idx = 0) {
     sel.append(og);
   }
   if (cnt.itemKey) sel.value = cnt.itemKey;
+}
 
-  $("#counter").hidden = false;
-  renderCounter();
+/* 品物名で選ぶ。一覧になければ「その他」に追加して、そのまま数えられるようにする。
+   （現場報告「登録済み以外の荷物ばかりの人の追加登録が大変」への対応） */
+function pickOrAddItem() {
+  const nm = $("#cntNewItem").value.trim();
+  if (!nm) return;
+  let it = cur.items.find(i => i.name === nm) ?? cur.items.find(i => i.name.includes(nm));
+  if (!it) {
+    addItem("その他", nm);                 // 保存と一覧側の再描画も行われる
+    it = cur.items[cur.items.length - 1];
+    buildCntSelect();
+  }
+  cnt.itemKey = it.key;
+  $("#cntItem").value = it.key;
+  $("#cntNewItem").value = "";
+  renderPanel();
 }
 
 function closeCounter() {
@@ -843,6 +916,7 @@ function renderMarks() {
   cnt.lay.textContent = "";
   const seq = {};                             // 品目ごとの通し番号
   p.marks.forEach((m, mi) => {
+    if (!cur.items.some(i => i.key === m.k)) return;  // 削除済み品目のマークは表示しない
     seq[m.k] = (seq[m.k] ?? 0) + 1;
     const mk = el("span", {className: "mark", textContent: seq[m.k],
       title: (cur.items.find(i => i.key === m.k)?.name ?? "") + "（タップで取り消し）",
@@ -887,8 +961,8 @@ function applyCounts() {
   const counted = cur.items.filter(i => totalFor(i.key, cnt.phase) > 0);
   if (!counted.length) { alert("まだ何も数えていません。品目を選んで、写真の品物をタップしてください。"); return; }
   counted.forEach(i => i[which] = String(totalFor(i.key, cnt.phase)));
+  renderSections();   // 保存の成否にかかわらず、画面には必ず反映する
   persist();
-  renderSections();
   closeCounter();
   alert(`${counted.length} 品目の${phaseLabel(cnt.phase)}の数量を入力欄へ反映しました。\n\n`
     + counted.map(i => `・${i.name}：${i[which]}${i.unit || ""}`).join("\n")
@@ -965,7 +1039,7 @@ function restore(file) {
       const data = JSON.parse(fr.result);
       if (!Array.isArray(data.records)) throw 0;
       const ids = new Set(records.map(r => r.id));
-      const add = data.records.filter(r => !ids.has(r.id));
+      const add = data.records.filter(r => !ids.has(r.id)).map(normRecord);
       records = [...records, ...add];
       save(records);
       renderList();
@@ -1004,6 +1078,9 @@ $("#cntNext").onclick = () => { if (cnt.idx < cur[phaseKey(cnt.phase)].length - 
 $("#cntAdd").onclick = () => $(cnt.phase === "in" ? "#phIn" : "#phOut").click();
 $("#cntClose").onclick = closeCounter;
 $("#cntItem").onchange = e => { cnt.itemKey = e.target.value; renderPanel(); };
+$("#cntAddItem").onclick = pickOrAddItem;
+$("#cntNewItem").addEventListener("keydown", e => { if (e.key === "Enter") pickOrAddItem(); });
+$("#itemq").addEventListener("input", () => cur && renderSections());
 $("#cntApply").onclick = applyCounts;
 $("#cntUndo").onclick = () => {
   const p = cur[phaseKey(cnt.phase)][cnt.idx];
