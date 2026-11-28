@@ -63,14 +63,47 @@ JSON 設定ファイルの例は `sample_project.json` を参照してくださ�
 | `--bgm` `--bgm-volume` | なし / 0.7 | BGM ファイルと音量。動画の長さに合わせて自動ループし、フェードアウトします |
 | `--captions-file` | なし | キャプション一覧テキスト（1 行 = 写真 1 枚。行中の `\n` で 2 行目に改行） |
 | `--caption-position` | bottom | bottom / top / center |
+| `--caption-color` | white | キャプション文字色（white、yellow、0xFFCC00 など） |
+| `--no-caption-box` | 帯あり | 背景の半透明の帯を付けない |
+| `--caption-box-color` | black@0.45 | 帯の色と透過度 |
+| `--caption-animation` | fade | none / fade / slide_up（下から浮き上がる）/ scroll（右から左へ流れるテロップ） |
+| `--caption-fade` | 0.5 | フェードイン・アウトの秒数 |
 | `--font` | 自動探索 | 日本語フォントファイル。環境変数 PHOTO2VIDEO_FONT でも指定可 |
 | `--crf` | 20 | 画質。15 で高画質・大容量、28 で低画質・小容量 |
 | `--background` | black | 写真の縦横比が合わないときの余白色 |
 
+## 文字を自由な位置に複数入れる（JSON の texts）
+
+1 枚の写真に複数の文字を、位置・大きさ・色・動き・表示タイミングを変えて入れられます。
+
+```json
+{"path": "photos/03.jpg", "duration": 5,
+ "texts": [
+   {"text": "焼きそば屋台", "x": "left", "y": "top", "size": 64, "animation": "slide_up"},
+   {"text": "ボランティアの皆さんに感謝", "x": "right", "y": "bottom",
+    "color": "yellow", "box": false, "start": 1.5, "animation": "fade"},
+   {"text": "速報：来場者 120 名", "x": "center", "y": "80%",
+    "animation": "scroll", "box_color": "red@0.6"}
+ ]}
+```
+
+| キー | 内容 |
+| --- | --- |
+| `text` | 表示する文字。`\n` で改行 |
+| `x` `y` | 位置。left / center / right、top / center / bottom、ピクセル数（120）、割合（"10%"） |
+| `size` | 文字サイズ（px）。省略時は解像度から自動計算 |
+| `color` | 文字色 |
+| `box` `box_color` | 帯の有無と色 |
+| `animation` | none / fade / slide_up / scroll |
+| `fade` | フェード秒数 |
+| `start` `end` | 表示する区間（その写真の先頭からの秒数）。省略時は写真の表示中ずっと |
+
+`caption` は「中央下に帯付きで 1 つ」の簡易指定で、`texts` と併用できます。
+
 ## 仕組み
 
 1. 各写真を目標解像度の 2 倍にレターボックス収納し、`zoompan` でゆっくりズームする映像クリップにします（2 倍にするのはズーム時のガタつきを抑えるためです）。
-2. キャプションは `drawtext` フィルタで描画します。文字はテキストファイル経由で渡すため、記号や改行を含む日本語でも問題ありません。
+2. 文字は `drawtext` フィルタで描画します。文字はテキストファイル経由で渡すため、記号や改行を含む日本語でも問題ありません。フェードは `alpha` 式、浮き上がりとテロップは `y` `x` の時間式、表示区間は `enable` で実現しています。
 3. クリップ同士を `xfade` フィルタで重ねて繋ぎます（none のときは `concat`）。
 4. BGM は無限ループ入力を動画の長さで切り、フェードイン・アウトを付けて AAC で合成します。
 5. H.264（libx264）、yuv420p、faststart で書き出すため、スマートフォン、LINE、YouTube、PowerPoint にそのまま使えます。

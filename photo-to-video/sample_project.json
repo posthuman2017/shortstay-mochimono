@@ -2,7 +2,12 @@
   "images": [
     {"path": "photos/01.jpg", "caption": "開会のあいさつ", "duration": 5},
     {"path": "photos/02.jpg", "caption": "盆踊り"},
-    {"path": "photos/03.jpg", "caption": "焼きそば屋台"},
+    {"path": "photos/03.jpg",
+     "texts": [
+       {"text": "焼きそば屋台", "x": "left", "y": "top", "size": 64, "animation": "slide_up"},
+       {"text": "ボランティアの皆さんに感謝", "x": "right", "y": "bottom",
+        "color": "yellow", "box": false, "start": 1.5, "animation": "fade"}
+     ]},
     {"path": "photos/04.jpg"},
     {"path": "photos/05.jpg", "caption": "花火", "duration": 6}
   ],
@@ -20,6 +25,11 @@
   "card_duration": 3,
   "card_color": "0x1f2937",
   "caption_position": "bottom",
+  "caption_color": "white",
+  "caption_box": true,
+  "caption_box_color": "black@0.45",
+  "caption_animation": "fade",
+  "caption_fade": 0.5,
   "crf": 20,
   "background": "black"
 }

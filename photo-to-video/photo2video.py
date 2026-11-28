@@ -29,7 +29,12 @@ JSON 設定ファイルの例（project.json）
     "images": [
       {"path": "photos/01.jpg", "caption": "開会のあいさつ", "duration": 5},
       {"path": "photos/02.jpg", "caption": "盆踊り"},
-      {"path": "photos/03.jpg"}
+      {"path": "photos/03.jpg",
+       "texts": [
+         {"text": "焼きそば屋台", "x": "left", "y": "top", "size": 56, "animation": "slide_up"},
+         {"text": "ボランティアの皆さんに感謝", "x": "right", "y": "bottom",
+          "color": "yellow", "box": false, "start": 1.0, "animation": "fade"}
+       ]}
     ],
     "title": "〇〇苑 夏祭り 2026",
     "ending": "ご参加ありがとうございました",
@@ -42,6 +47,17 @@ JSON 設定ファイルの例（project.json）
     "kenburns": "alternate",
     "fps": 30
   }
+
+文字（texts）の各項目で指定できるキー
+  text       表示する文字。\n で改行
+  x, y       位置。left / center / right、top / center / bottom、ピクセル数（120）、割合（"10%"）
+  size       文字サイズ（px）。省略時は解像度から自動
+  color      文字色（white、yellow、0xFFCC00 など）
+  box        背景の帯を付けるか（true / false）
+  box_color  帯の色と透過（black@0.45 など）
+  animation  none / fade / slide_up / scroll（右から左へ流れるテロップ）
+  fade       フェードイン・アウトの秒数（animation が fade / slide_up のとき）
+  start, end 文字を表示する区間（その写真の先頭からの秒数）。省略時は写真の表示中ずっと
 """
 from __future__ import annotations
 
@@ -80,6 +96,8 @@ TRANSITIONS = [
 
 KENBURNS_MODES = ["none", "in", "out", "alternate"]
 
+TEXT_ANIMATIONS = ["none", "fade", "slide_up", "scroll"]
+
 # 日本語を表示できるフォントの探索候補（上から順に探す）
 FONT_CANDIDATES = [
     # ユーザーが環境変数で指定したもの
@@ -111,6 +129,7 @@ class Photo:
     path: Path
     caption: str = ""
     duration: Optional[float] = None  # None のときは全体設定の duration を使う
+    texts: list[dict] = field(default_factory=list)  # 自由配置の文字（JSON の texts）
 
 
 @dataclass
@@ -134,6 +153,11 @@ class Project:
     font: Optional[Path] = None
     font_size: int = 0               # 0 のときは解像度から自動計算
     caption_position: str = "bottom" # bottom / top / center
+    caption_color: str = "white"
+    caption_box: bool = True
+    caption_box_color: str = "black@0.45"
+    caption_animation: str = "fade"  # none / fade / slide_up / scroll
+    caption_fade: float = 0.5        # フェード秒数
     crf: int = 20                    # 画質（小さいほど高画質・大容量）
     background: str = "black"        # レターボックスの余白色
     extra_outputs: list[str] = field(default_factory=list)
@@ -198,28 +222,78 @@ def fmt(x: float) -> str:
 # フィルタグラフの組み立て
 # ---------------------------------------------------------------------------
 
-def drawtext_filter(textfile: Path, font: Optional[Path], size: int, w: int, h: int,
-                    position: str, box: bool = True) -> str:
-    """キャプション用 drawtext フィルタ。文字は textfile 経由で渡すことでエスケープ問題を避ける"""
+def _pos_expr(value, axis: str, margin: int) -> str:
+    """位置指定（left/center/right/top/bottom、px、%）を drawtext の x/y 式に変換する"""
+    full, size = ("w", "text_w") if axis == "x" else ("h", "text_h")
+    v = str(value).strip().lower()
+    if v in ("left", "top"):
+        return f"{margin}"
+    if v == "center":
+        return f"({full}-{size})/2"
+    if v in ("right", "bottom"):
+        return f"{full}-{size}-{margin}"
+    if v.endswith("%"):
+        return f"{full}*{float(v[:-1]) / 100:.4f}"
+    try:
+        return str(int(float(v)))
+    except ValueError:
+        die(f"文字の位置指定が不正です: {value}（left/center/right/top/bottom、ピクセル数、% のいずれか）")
+        return "0"
+
+
+def text_overlay_filter(spec: dict, textfile: Path, font: Optional[Path],
+                        w: int, h: int, clip_dur: float, default_size: int) -> str:
+    """1 つの文字要素を描画する drawtext フィルタを組み立てる。
+    文字は textfile 経由で渡すことでエスケープ問題を避ける。
+    t（秒）はクリップ先頭を 0 とする時刻。"""
     margin = int(h * 0.05)
-    if position == "top":
-        y = f"{margin}"
-    elif position == "center":
-        y = "(h-text_h)/2"
-    else:
-        y = f"h-text_h-{margin}"
+    size = int(spec.get("size") or default_size)
+    anim = spec.get("animation", "none") or "none"
+    if anim not in TEXT_ANIMATIONS:
+        die(f"animation は {', '.join(TEXT_ANIMATIONS)} のいずれかを指定してください: {anim}")
+    fade = float(spec.get("fade", 0.5) or 0)
+    start = float(spec.get("start", 0) or 0)
+    end = spec.get("end")
+    end = float(end) if end is not None else clip_dur
+    if end <= start:
+        die(f"文字の表示区間が不正です（start={start}, end={end}）: {spec.get('text', '')[:20]}")
+    shown = end - start
+    fade = max(0.0, min(fade, shown / 2))
+    # t をこの文字の表示開始からの相対時刻に直した式
+    tt = f"(t-{fmt(start)})"
+
+    x_expr = _pos_expr(spec.get("x", "center"), "x", margin)
+    y_expr = _pos_expr(spec.get("y", "bottom"), "y", margin)
+    alpha_expr = None
+
+    if anim in ("fade", "slide_up") and fade > 0:
+        alpha_expr = (f"if(lt({tt},{fmt(fade)}),{tt}/{fmt(fade)},"
+                      f"if(gt({tt},{fmt(shown - fade)}),({fmt(shown)}-{tt})/{fmt(fade)},1))")
+    if anim == "slide_up":
+        rise = int(h * 0.04)
+        slide = fmt(max(fade, 0.3))
+        y_expr = f"({y_expr})+{rise}*(1-min({tt}/{slide},1))"
+    if anim == "scroll":
+        # 右端から現れて左端へ抜けるテロップ。表示区間全体で 1 往路
+        x_expr = f"w-(w+text_w)*{tt}/{fmt(shown)}"
+
     parts = [
         f"textfile='{ff_path(textfile)}'",
         f"fontsize={size}",
-        "fontcolor=white",
-        "x=(w-text_w)/2",
-        f"y={y}",
+        f"fontcolor={spec.get('color', 'white') or 'white'}",
+        f"x='{x_expr}'",
+        f"y='{y_expr}'",
         "line_spacing=8",
     ]
     if font:
         parts.append(f"fontfile='{ff_path(font)}'")
-    if box:
-        parts += ["box=1", "boxcolor=black@0.45", f"boxborderw={max(8, size // 3)}"]
+    if spec.get("box", True):
+        parts += ["box=1", f"boxcolor={spec.get('box_color', 'black@0.45') or 'black@0.45'}",
+                  f"boxborderw={max(8, size // 3)}"]
+    if alpha_expr:
+        parts.append(f"alpha='{alpha_expr}'")
+    if start > 0 or end < clip_dur:
+        parts.append(f"enable='between(t,{fmt(start)},{fmt(end)})'")
     return "drawtext=" + ":".join(parts)
 
 
@@ -300,12 +374,32 @@ def build_command(pj: Project, ffmpeg: str, workdir: Path) -> tuple[list[str], f
                        f"color=c={pj.card_color}:s={w}x{h}:r={pj.fps}:d={fmt(dur + 1)}"]
             chain = card_filter(pj, frames)
 
-        if text:
-            tf = workdir / f"text_{i:03d}.txt"
-            tf.write_text(text, encoding="utf-8")
-            size = card_font_size if kind == "card" else font_size
-            pos = "center" if kind == "card" else pj.caption_position
-            chain += "," + drawtext_filter(tf, font, size, w, h, pos, box=(kind == "photo"))
+        # 文字要素の一覧を作る（キャプションの簡易指定 + 自由配置の texts）
+        specs: list[dict] = []
+        if kind == "card" and text:
+            specs.append({"text": text, "x": "center", "y": "center", "size": card_font_size,
+                          "box": False, "animation": "fade" if pj.caption_animation != "none" else "none",
+                          "fade": pj.caption_fade})
+        elif kind == "photo":
+            assert ph is not None
+            if text:
+                specs.append({"text": text, "x": "center", "y": pj.caption_position,
+                              "color": pj.caption_color, "box": pj.caption_box,
+                              "box_color": pj.caption_box_color,
+                              "animation": pj.caption_animation, "fade": pj.caption_fade})
+            for t in ph.texts:
+                merged = {"color": pj.caption_color, "box": pj.caption_box,
+                          "box_color": pj.caption_box_color, "animation": pj.caption_animation,
+                          "fade": pj.caption_fade}
+                merged.update(t)
+                specs.append(merged)
+        for j, spec in enumerate(specs):
+            body = str(spec.get("text", "")).replace("\\n", "\n")
+            if not body.strip():
+                continue
+            tf = workdir / f"text_{i:03d}_{j}.txt"
+            tf.write_text(body, encoding="utf-8")
+            chain += "," + text_overlay_filter(spec, tf, font, w, h, dur, font_size)
 
         label = f"v{i}"
         filters.append(f"[{i}:v]{chain}[{label}]")
@@ -401,9 +495,13 @@ def load_project(args: argparse.Namespace) -> Project:
             else:
                 if not p.exists():
                     die(f"画像が見つかりません: {p}")
+                texts = item.get("texts", [])
+                if not isinstance(texts, list) or not all(isinstance(t, dict) for t in texts):
+                    die(f"texts は {{\"text\": ...}} の配列で指定してください: {p.name}")
                 photos.append(Photo(path=p,
                                     caption=str(item.get("caption", "")).replace("\\n", "\n"),
-                                    duration=item.get("duration")))
+                                    duration=item.get("duration"),
+                                    texts=texts))
     if not photos:
         die("写真が 1 枚も指定されていません。フォルダか画像ファイル、または --config を指定してください。")
 
@@ -427,6 +525,8 @@ def load_project(args: argparse.Namespace) -> Project:
     transition = pick("transition", "fade")
     if transition not in TRANSITIONS:
         die(f"transition は {', '.join(TRANSITIONS)} のいずれかを指定してください。")
+    if pick("caption_animation", "fade") not in TEXT_ANIMATIONS:
+        die(f"caption_animation は {', '.join(TEXT_ANIMATIONS)} のいずれかを指定してください。")
     kenburns = pick("kenburns", "alternate")
     if kenburns not in KENBURNS_MODES:
         die(f"kenburns は {', '.join(KENBURNS_MODES)} のいずれかを指定してください。")
@@ -463,6 +563,11 @@ def load_project(args: argparse.Namespace) -> Project:
         font=opt_path("font"),
         font_size=int(pick("font_size", 0)),
         caption_position=pick("caption_position", "bottom"),
+        caption_color=pick("caption_color", "white"),
+        caption_box=not args.no_caption_box if args.no_caption_box else bool(cfg.get("caption_box", True)),
+        caption_box_color=pick("caption_box_color", "black@0.45"),
+        caption_animation=pick("caption_animation", "fade"),
+        caption_fade=float(pick("caption_fade", 0.5)),
         crf=int(pick("crf", 20)),
         background=pick("background", "black"),
     )
@@ -496,6 +601,15 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
                     help="キャプション一覧テキスト（1 行 = 写真 1 枚。行中の \\n で改行）")
     ap.add_argument("--caption-position", dest="caption_position", choices=["bottom", "top", "center"],
                     help="キャプション位置（既定: bottom）")
+    ap.add_argument("--caption-color", dest="caption_color", help="キャプション文字色（既定: white）")
+    ap.add_argument("--no-caption-box", dest="no_caption_box", action="store_true",
+                    help="キャプションの背景の帯を付けない")
+    ap.add_argument("--caption-box-color", dest="caption_box_color",
+                    help="帯の色と透過（既定: black@0.45）")
+    ap.add_argument("--caption-animation", dest="caption_animation", choices=TEXT_ANIMATIONS,
+                    help="文字の動き none / fade / slide_up / scroll（既定: fade）")
+    ap.add_argument("--caption-fade", dest="caption_fade", type=float,
+                    help="フェードイン・アウトの秒数（既定: 0.5）")
     ap.add_argument("--font", help="フォントファイル（日本語表示に必要。未指定時は自動探索）")
     ap.add_argument("--font-size", dest="font_size", type=int, help="キャプションの文字サイズ")
     ap.add_argument("--crf", type=int, help="画質 15〜28（既定: 20、小さいほど高画質）")
