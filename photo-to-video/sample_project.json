@@ -1,0 +1,25 @@
+{
+  "images": [
+    {"path": "photos/01.jpg", "caption": "開会のあいさつ", "duration": 5},
+    {"path": "photos/02.jpg", "caption": "盆踊り"},
+    {"path": "photos/03.jpg", "caption": "焼きそば屋台"},
+    {"path": "photos/04.jpg"},
+    {"path": "photos/05.jpg", "caption": "花火", "duration": 6}
+  ],
+  "title": "〇〇苑 夏祭り 2026",
+  "ending": "ご参加ありがとうございました",
+  "bgm": "music/summer.mp3",
+  "bgm_volume": 0.6,
+  "preset": "landscape",
+  "fps": 30,
+  "duration": 4,
+  "transition": "fade",
+  "transition_duration": 1.0,
+  "kenburns": "alternate",
+  "kenburns_zoom": 1.15,
+  "card_duration": 3,
+  "card_color": "0x1f2937",
+  "caption_position": "bottom",
+  "crf": 20,
+  "background": "black"
+}
