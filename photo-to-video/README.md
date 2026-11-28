@@ -61,7 +61,7 @@ JSON 設定ファイルの例は `sample_project.json` を参照してくださ�
 | `--kenburns-zoom` | 1.15 | ズーム最大倍率 |
 | `--title` `--ending` | なし | 冒頭・末尾の文字カード |
 | `--bgm` `--bgm-volume` | なし / 0.7 | BGM ファイルと音量。動画の長さに合わせて自動ループし、フェードアウトします |
-| `--captions-file` | なし | キャプション一覧テキスト |
+| `--captions-file` | なし | キャプション一覧テキスト（1 行 = 写真 1 枚。行中の `\n` で 2 行目に改行） |
 | `--caption-position` | bottom | bottom / top / center |
 | `--font` | 自動探索 | 日本語フォントファイル。環境変数 PHOTO2VIDEO_FONT でも指定可 |
 | `--crf` | 20 | 画質。15 で高画質・大容量、28 で低画質・小容量 |

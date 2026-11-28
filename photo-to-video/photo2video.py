@@ -401,7 +401,8 @@ def load_project(args: argparse.Namespace) -> Project:
             else:
                 if not p.exists():
                     die(f"画像が見つかりません: {p}")
-                photos.append(Photo(path=p, caption=item.get("caption", ""),
+                photos.append(Photo(path=p,
+                                    caption=str(item.get("caption", "")).replace("\\n", "\n"),
                                     duration=item.get("duration")))
     if not photos:
         die("写真が 1 枚も指定されていません。フォルダか画像ファイル、または --config を指定してください。")
@@ -410,7 +411,8 @@ def load_project(args: argparse.Namespace) -> Project:
     if args.captions_file:
         lines = Path(args.captions_file).read_text(encoding="utf-8").splitlines()
         for ph, line in zip(photos, lines):
-            ph.caption = line.strip()
+            # 行中の「\n」（バックスラッシュ + n）は改行に変換する（1 枚に 2 行のキャプション）
+            ph.caption = line.strip().replace("\\n", "\n")
 
     preset = pick("preset", "landscape")
     if preset not in PRESETS:
@@ -491,7 +493,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     ap.add_argument("--bgm", help="BGM ファイル（mp3 / m4a / wav など）")
     ap.add_argument("--bgm-volume", dest="bgm_volume", type=float, help="BGM 音量 0.0〜1.0（既定: 0.7）")
     ap.add_argument("--captions-file", dest="captions_file",
-                    help="キャプション一覧テキスト（1 行 = 写真 1 枚）")
+                    help="キャプション一覧テキスト（1 行 = 写真 1 枚。行中の \\n で改行）")
     ap.add_argument("--caption-position", dest="caption_position", choices=["bottom", "top", "center"],
                     help="キャプション位置（既定: bottom）")
     ap.add_argument("--font", help="フォントファイル（日本語表示に必要。未指定時は自動探索）")
